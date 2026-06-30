@@ -101,6 +101,14 @@ def pytest_configure(config: pytest.Config) -> None:
         worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
         _PROGRESS_LOG_PATH = os.path.join(log_dir, f"progress-{worker}.log")
 
+    # TEMP DEBUG (#1349/#1624): dump every thread's stack to stderr if the
+    # session hangs, so a teardown/worker hang surfaces in the CI log before the
+    # 30-min job timeout SIGKILLs it. Cancelled at session end (pytest_unconfigure),
+    # so a healthy run never dumps. REVERT once the hang is located.
+    import faulthandler
+
+    faulthandler.dump_traceback_later(1000, repeat=True)
+
     _run_test_environment_guardrails(config)
 
 
@@ -121,6 +129,10 @@ def _run_test_environment_guardrails(config: pytest.Config) -> None:
 
 def pytest_unconfigure(config: pytest.Config) -> None:
     """Clean up per-session resources."""
+    # TEMP DEBUG (#1349/#1624): cancel the hang watchdog on a clean session end.
+    import faulthandler
+
+    faulthandler.cancel_dump_traceback_later()
 
 
 # Per-worker progress logger: fsync'd START/END lines so a
