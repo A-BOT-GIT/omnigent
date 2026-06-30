@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+OMNIGENT_BIN="/home/zza/.local/bin/omnigent"
+STATE_DIR="/home/zza/.omnigent"
+DEFAULT_HOST="127.0.0.1"
+DEFAULT_PORT="6767"
+LOCAL_NO_PROXY="localhost,127.0.0.1,::1"
+MODE="${1:-}"
+
+run_omnigent_local() {
+  env -u ALL_PROXY -u all_proxy "${OMNIGENT_BIN}" "$@"
+}
+
+curl_local() {
+  env \
+    -u ALL_PROXY \
+    -u all_proxy \
+    NO_PROXY="${LOCAL_NO_PROXY}" \
+    no_proxy="${LOCAL_NO_PROXY}" \
+    curl "$@"
+}
+
+is_omnigent_pid() {
+  local pid="${1:-}"
+  local cmd=""
+
+  [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+  cmd="$(ps -p "${pid}" -o args= 2>/dev/null || true)"
+  [[ -n "${cmd}" ]] || return 1
+
+  case "${cmd}" in
+    *omnigent*|*"python -m omnigent.cli"*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+cleanup_stale_daemon_metadata() {
+  local metadata=""
+  local pid=""
+  shopt -s nullglob
+  for metadata in "${STATE_DIR}"/daemons/*.json; do
+    pid="$(sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${metadata}" | head -n1)"
+    if ! is_omnigent_pid "${pid}"; then
+      rm -f "${metadata}"
+    fi
+  done
+  shopt -u nullglob
+}
+
+cleanup_local_server_metadata() {
+  local pid=""
+  if [ -f "${STATE_DIR}/local_server.pid" ]; then
+    pid="$(head -n1 "${STATE_DIR}/local_server.pid" || true)"
+    if ! is_omnigent_pid "${pid}"; then
+      rm -f \
+        "${STATE_DIR}/local_server.pid" \
+        "${STATE_DIR}/local_server.sig" \
+        "${STATE_DIR}/local_server.logpath"
+    fi
+  fi
+}
+
+cleanup_stale_state() {
+  cleanup_local_server_metadata
+  cleanup_stale_daemon_metadata
+}
+
+candidate_urls() {
+  local port=""
+
+  if [ -n "${OMNIGENT_HEALTH_URL:-}" ]; then
+    printf '%s\n' "${OMNIGENT_HEALTH_URL}"
+  fi
+
+  if [ -f "${STATE_DIR}/local_server.pid" ]; then
+    port="$(sed -n '2p' "${STATE_DIR}/local_server.pid" 2>/dev/null | tr -dc '0-9' || true)"
+    if [ -n "${port}" ]; then
+      printf 'http://%s:%s/health\n' "${DEFAULT_HOST}" "${port}"
+    fi
+  fi
+
+  run_omnigent_local host status 2>/dev/null \
+    | sed -n 's/.*server=\(http[^[:space:]]*\).*/\1\/health/p' \
+    || true
+
+  printf 'http://%s:%s/health\n' "${DEFAULT_HOST}" "${DEFAULT_PORT}"
+}
+
+is_any_omnigent_healthy() {
+  while IFS= read -r url; do
+    [ -n "${url}" ] || continue
+    if curl_local -fsS --max-time 2 "${url}" >/dev/null 2>&1; then
+      echo "Omnigent already healthy at ${url}" >&2
+      return 0
+    fi
+  done < <(candidate_urls | awk '!seen[$0]++')
+  return 1
+}
+
+if is_any_omnigent_healthy; then
+  exit 0
+fi
+
+cleanup_stale_state
+
+if [ "${MODE}" = "--cleanup-only" ]; then
+  exit 0
+fi
+
+run_omnigent_local host stop --server "" >/dev/null 2>&1 || true
+run_omnigent_local stop >/dev/null 2>&1 || true
+
+cleanup_stale_state
+
+exit 0

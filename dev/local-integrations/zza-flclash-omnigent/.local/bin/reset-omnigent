@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SERVICE="flclash-omnigent.service"
+OMNIGENT_BIN="/home/zza/.local/bin/omnigent"
+STATE_DIR="/home/zza/.omnigent"
+LOCAL_NO_PROXY="localhost,127.0.0.1,::1"
+
+run_omnigent_local() {
+  env -u ALL_PROXY -u all_proxy "${OMNIGENT_BIN}" "$@"
+}
+
+curl_local() {
+  env \
+    -u ALL_PROXY \
+    -u all_proxy \
+    NO_PROXY="${LOCAL_NO_PROXY}" \
+    no_proxy="${LOCAL_NO_PROXY}" \
+    curl "$@"
+}
+
+systemctl --user stop "${SERVICE}" || true
+rm -f \
+  "${STATE_DIR}/local_server.pid" \
+  "${STATE_DIR}/local_server.sig" \
+  "${STATE_DIR}/local_server.logpath"
+
+rm -f "${STATE_DIR}"/daemons/*.json
+
+run_omnigent_local host stop --server "" >/dev/null 2>&1 || true
+run_omnigent_local stop >/dev/null 2>&1 || true
+
+pkill -x -f "/home/zza/.local/bin/omnigent host" || true
+pkill -x -f "python -m omnigent.cli server" || true
+pkill -x -f "/home/zza/.local/share/uv/tools/omnigent/bin/python -m omnigent.cli server" || true
+
+systemctl --user reset-failed "${SERVICE}" || true
+systemctl --user start "${SERVICE}"
+
+for i in {1..30}; do
+  status="$(run_omnigent_local host status 2>/dev/null || true)"
+  url="$(printf '%s\n' "${status}" | sed -n 's/.*server=\(http[^[:space:]]*\).*/\1/p' | head -n1)"
+  if [ -n "${url}" ] && curl_local -fsS --max-time 2 "${url}/health" >/dev/null 2>&1; then
+    echo "Omnigent URL: ${url}"
+    break
+  fi
+  sleep 1
+done
+
+systemctl --user status "${SERVICE}" --no-pager

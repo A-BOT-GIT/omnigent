@@ -1,0 +1,21 @@
+[Unit]
+Description=FlClash proxy and Omnigent host
+After=graphical-session.target network-online.target flclash.service
+Wants=network-online.target
+Requires=flclash.service
+PartOf=graphical-session.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStartPre=/home/zza/.local/bin/omnigent-preflight
+ExecStart=/home/zza/.local/bin/start-flclash-omnigent
+ExecStopPost=/home/zza/.local/bin/omnigent-preflight --cleanup-only
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=150
+KillMode=control-group
+
+[Install]
+WantedBy=graphical-session.target
